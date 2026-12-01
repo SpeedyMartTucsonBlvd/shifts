@@ -129,7 +129,7 @@ function stepsBar() {
   el.hidden = false; el.innerHTML = STEPS.map((_, i) => `<span class="${i <= S.step ? "on" : ""}"></span>`).join("");
 }
 function render() {
-  const sc = $("#screen"); stepsBar();
+  const sc = $("#screen"); stepsBar(); if (S.screen !== "home") armBack();
   const fn = SCREENS[S.screen] || SCREENS.home;
   sc.innerHTML = fn();
   (BINDS[S.screen] || (() => {}))();
@@ -174,7 +174,10 @@ SCREENS.home = () => {
     const o = opened.find(x => x.shift === i);
     return `<div class="li"><span>Shift ${i}${d ? " · " + esc(d.cashier) : ""}</span>${d ? `<span class="pill ${Math.abs(d.total) > (B.limit || 6) ? "bad" : "good"}">Sent ${esc(d.at)} · ${signed(d.total)}${d.last ? " · last" : ""}</span>` : o ? `<span class="pill info">Opening counted</span>` : `<span class="pill warn">Not sent</span>`}</div>`;
   }).join("");
-  return `<h2>Hi! Who's working?</h2>
+  const drafts = openDrafts();
+  const resume = drafts.length ? `<div class="resume">${drafts.slice(0, 3).map((d, i) => `<div><span><b>Unfinished ${d.kind === "open" ? "opening" : "close"}</b> · ${esc(d.name)} · Shift ${d.S.shift} · ${d.kind === "open" ? "step " + (d.S.step + 1) + " of 2" : "step " + (d.S.step + 1) + " of 5"}</span>
+    <button class="chip" type="button" data-r="${i}">Pick it up</button></div>`).join("")}</div>` : "";
+  return `<h2>Hi! Who's working?</h2>${resume}
   <div class="field"><label for="who">Name</label><select id="who"><option value="">Pick your name</option>${staff.map(s => `<option ${s.name === S.name ? "selected" : ""}>${esc(s.name)}</option>`).join("")}</select></div>
   <div class="field"><label for="pin">${firstTime ? "Pick a 4-digit PIN" : "PIN"}</label><input class="pin" id="pin" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="off">
     ${firstTime ? `<p class="hint">First time signing in. Choose 4 digits you'll remember. You'll use them every shift.</p>` : ""}</div>
@@ -195,13 +198,18 @@ BINDS.home = () => {
   const r = $("#retry"); if (r) r.onclick = async () => { await refresh(); render(); };
   if (!B) return;
   $("#who").onchange = e => { S.name = e.target.value; render(); };
+  const drafts = openDrafts();
+  $$(".resume [data-r]").forEach(b => b.onclick = () => {
+    const d = drafts[+b.dataset.r]; S.name = d.name; S.shift = d.S.shift; S.date = d.S.date; render();
+    toast(`Enter ${d.name}'s PIN, then tap ${d.kind === "open" ? "Open my shift" : "Close my shift"}.`); const p = $("#pin"); if (p) p.focus();
+  });
   $$("#seg button").forEach(b => b.onclick = () => { S.shift = +b.dataset.s; const pin = $("#pin").value; render(); $("#pin").value = pin; });
   $("#chDate").onclick = () => { $("#dateIn").hidden = false; $("#dateIn").focus(); };
   $("#dateIn").onchange = e => { if (e.target.value) { S.date = e.target.value; render(); } };
   const go = (screen) => async () => {
     const ok = await signIn(); if (!ok) return;
     if (screen === "close") startClose();
-    else if (screen === "open") { D = newDraft("open"); S.ostep = 0; S.screen = "open"; render(); }
+    else if (screen === "open") startOpen();
     else if (screen === "drops") { S.screen = "drops"; render(); loadDrops(); }
     else if (screen === "hist") { S.screen = "hist"; HIST = null; render(); loadHist(); }
   };
@@ -232,15 +240,73 @@ async function signIn() {
 }
 function signOut() { U = null; D = null; S.step = 0; S.screen = "home"; }
 
-// ---------- Drafts (so a refresh doesn't lose a half-done close; photos aren't kept) ----------
-function saveDraft() { if (D && D.kind === "close" && U) store.set("sm_draft_" + U.name, { D: { ...D, photos: { pos: null, lotto: null, extra: [] } }, S: { shift: S.shift, date: S.date, step: S.step }, at: Date.now() }); }
-function startClose() {
-  const saved = store.get("sm_draft_" + U.name, null);
-  if (saved && Date.now() - saved.at < 12 * 3600000 && saved.S.shift === S.shift && saved.S.date === S.date) {
-    D = saved.D; S.step = saved.S.step; toast("Picked up where you left off. Retake any photos.");
+// ---------- Drafts: an opening or close in progress is kept on the device, photos too ----------
+// If someone leaves the app, it gets closed, or the tablet restarts, they sign in again and pick up where they left off.
+const DRAFT_HOURS = 12;
+const draftKey = (kind, name) => (kind === "open" ? "sm_odraft_" : "sm_draft_") + name;
+const PDB = {
+  db: null,
+  open() {
+    if (this.db) return Promise.resolve(this.db);
+    return new Promise((ok, no) => {
+      const r = indexedDB.open("sm-drafts", 1);
+      r.onupgradeneeded = () => r.result.createObjectStore("photos");
+      r.onsuccess = () => { this.db = r.result; ok(this.db); };
+      r.onerror = () => no(r.error);
+    });
+  },
+  async run(mode, fn) { const db = await this.open(); return new Promise((ok, no) => { const t = db.transaction("photos", mode); const out = fn(t.objectStore("photos")); t.oncomplete = () => ok(out && out.result); t.onerror = () => no(t.error); }); },
+  set(k, v) { return this.run("readwrite", s => s.put(v, k)).catch(() => {}); },
+  get(k) { return this.run("readonly", s => s.get(k)).catch(() => null); },
+  del(k) { return this.run("readwrite", s => s.delete(k)).catch(() => {}); }
+};
+function saveDraft() {
+  if (!D || !U || (D.kind !== "close" && D.kind !== "open")) return;
+  store.set(draftKey(D.kind, U.name), { D: { ...D, photos: { pos: null, lotto: null, extra: [] } },
+    S: { shift: S.shift, date: S.date, step: D.kind === "open" ? (S.ostep || 0) : S.step }, at: Date.now(), name: U.name, kind: D.kind });
+}
+function savePhotos() { if (D && U && D.kind === "close") PDB.set(draftKey("close", U.name), D.photos); }
+function clearDraft(kind, name) { store.del(draftKey(kind, name)); if (kind === "close") PDB.del(draftKey("close", name)); }
+function loadDraft(kind) {
+  const saved = store.get(draftKey(kind, U.name), null);
+  return saved && Date.now() - saved.at < DRAFT_HOURS * 3600000 && saved.S.shift === S.shift && saved.S.date === S.date ? saved : null;
+}
+function openDrafts() {
+  const out = [];
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i); if (!/^sm_o?draft_/.test(k)) continue;
+      const d = store.get(k, null);
+      if (d && d.name && d.S && Date.now() - d.at < DRAFT_HOURS * 3600000) out.push(d);
+    }
+  } catch (e) {}
+  return out.sort((a, b) => b.at - a.at);
+}
+async function startClose() {
+  const saved = loadDraft("close");
+  if (saved) {
+    D = saved.D; S.step = saved.S.step;
+    const ph = await PDB.get(draftKey("close", U.name));
+    if (ph && ph.extra) D.photos = ph;
+    toast("Picked up where you left off.");
   } else { D = newDraft("close"); S.step = 0; }
   S.screen = "close"; render();
 }
+function startOpen() {
+  const saved = loadDraft("open");
+  if (saved) { D = saved.D; S.ostep = saved.S.step; toast("Picked up where you left off."); }
+  else { D = newDraft("open"); S.ostep = 0; }
+  S.screen = "open"; render();
+}
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") saveDraft(); });
+
+// ---------- The phone's Back button / swipe goes back one step instead of leaving the app ----------
+let camClose = null;
+function armBack() { if (!(history.state && history.state.smGuard)) history.pushState({ smGuard: 1 }, ""); }
+window.addEventListener("popstate", () => {
+  if (camClose) { camClose(null); armBack(); return; }
+  if (S.screen !== "home" && S.screen !== "done") { goBack(); armBack(); }
+});
 
 // ---------- Counting ----------
 function countBlock(c) {
@@ -312,8 +378,8 @@ SCREENS.open = () => {
   ${first ? "" : `<button class="link" type="button" id="saveOpen" style="align-self:center">Save without scanning the lottery</button>`}`;
 };
 BINDS.open = () => {
-  const nx = $("#oNext"); if (nx) nx.onclick = () => { S.ostep = 1; render(); window.scrollTo(0, 0); };
-  const bk = $("#oBack"); if (bk) bk.onclick = () => { S.ostep = 0; render(); window.scrollTo(0, 0); };
+  const nx = $("#oNext"); if (nx) nx.onclick = () => { S.ostep = 1; saveDraft(); render(); window.scrollTo(0, 0); };
+  const bk = $("#oBack"); if (bk) bk.onclick = () => { S.ostep = 0; saveDraft(); render(); window.scrollTo(0, 0); };
   if (S.ostep === 1) bindLottery();
   const sv = $("#saveOpen"); if (sv) sv.onclick = async () => {
     const slots = S.ostep === 1 ? (B.slots || []).map(st => { const d = D.slots[st.slot]; return d && d.end !== null && d.end !== undefined && d.end !== "" && (d.game || st.game) && (d.pack || st.pack) ? { slot: st.slot, game: d.game || st.game, pack: d.pack || st.pack, end: d.end, price: (gameInfo(d.game || st.game) || {}).price } : null; }).filter(Boolean) : [];
@@ -321,6 +387,7 @@ BINDS.open = () => {
       registerTotal: regTotal(D.counts), safeTotal: safeTotal(D.counts), counts: D.counts, slots,
       newGames: Object.entries(D.newGames).map(([game, price]) => ({ game, price })) };
     await DB.put({ id: D.id, kind: "open", created: Date.now(), body, label: `Opening count · Shift ${S.shift} · ${U.name}` });
+    clearDraft("open", U.name);
     $("#saveOpen").disabled = true; $("#saveOpen").textContent = "Sending…";
     const res = (await flush()).find(x => x.id === D.id);
     signOut(); await refresh(); render();
@@ -419,10 +486,13 @@ function bindLottery() {
 // ---------- Barcode reading ----------
 let pending = null;
 const cam = $("#camIn");
-function pickBarcode(slot) { pending = slot; cam.value = ""; cam.click(); }
-cam.onchange = async () => {
-  const f = cam.files[0]; if (!f) return;
-  const slot = pending, btn = slot ? $(`.scan[data-n="${slot}"]`) : $("#testBtn");
+async function pickBarcode(slot) {
+  pending = slot;
+  const f = await snap(slot ? `Slot ${slot}: the long barcode on the back of the next ticket` : "The long barcode on the back of a ticket", cam, true);
+  if (f) readTicketPhoto(f, slot);
+}
+async function readTicketPhoto(f, slot) {
+  const btn = slot ? $(`.scan[data-n="${slot}"]`) : $("#testBtn");
   if (btn) { btn.textContent = "Reading…"; btn.classList.add("reading"); }
   const t0 = performance.now(); let res = null, err = "";
   try { res = await readBarcode(f); } catch (e) { err = (e && e.message) || String(e); }
@@ -434,7 +504,7 @@ cam.onchange = async () => {
   saveDraft(); render();
   if (st.game && parsed.game !== st.game) toast(`Slot ${slot} now has game ${parsed.game} (was ${st.game}). Counted as a new pack.`);
   else if (st.pack && parsed.pack !== st.pack) toast(`Slot ${slot}: new pack ${parsed.pack}. The old pack's leftover tickets count as sold.`);
-};
+}
 function parseTicket(text) {
   const d = String(text || "").replace(/\D/g, ""); if (d.length < 13) return null;
   return { raw: d, game: d.slice(0, 4), pack: d.slice(4, 10), ticket: parseInt(d.slice(10, 13), 10) };
@@ -532,15 +602,52 @@ function stepPhotos() {
   ${nav()}`;
 }
 function bindPhotos() {
-  $$(".shot").forEach(b => b.onclick = () => { photoTarget = b.dataset.k; PH.value = ""; PH.click(); });
-  const c = $("#clrExtra"); if (c) c.onclick = () => { D.photos.extra = []; render(); };
+  const names = { pos: "POS shift report", lotto: "Lottery machine report", extra: "Anything else, like activation slips" };
+  $$(".shot").forEach(b => b.onclick = async () => {
+    const k = b.dataset.k, f = await snap(names[k], PH, false); if (!f || !D) return;
+    const data = await shrink(f);
+    if (k === "extra") D.photos.extra.push(data); else D.photos[k] = data;
+    savePhotos(); render();
+  });
+  const c = $("#clrExtra"); if (c) c.onclick = () => { D.photos.extra = []; savePhotos(); render(); };
 }
-PH.onchange = async () => {
-  const f = PH.files[0]; if (!f || !D) return;
-  const data = await shrink(f);
-  if (photoTarget === "extra") D.photos.extra.push(data); else D.photos[photoTarget] = data;
-  render();
-};
+
+// ---------- In-app camera: big shutter button in the bottom-right corner ----------
+// Stays inside the app (opening the separate camera app can make Android close this one). Falls back to the camera app.
+function viaInput(inp) { return new Promise(ok => { inp.value = ""; inp.onchange = () => ok(inp.files[0] || null); inp.click(); }); }
+async function snap(title, input, barcode) {
+  if (!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia)) return viaInput(input);
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: false,
+      video: { facingMode: { ideal: "environment" }, width: { ideal: 3840 }, height: { ideal: 2160 } } });
+  } catch (e) { return viaInput(input); }
+  const ov = document.createElement("div"); ov.className = "camov";
+  ov.innerHTML = `<video playsinline muted autoplay></video>
+    <div class="camtop"><span>${esc(title)}</span><button type="button" class="camalt">Use camera app</button></div>
+    ${barcode ? `<div class="camaim" aria-hidden="true"></div>` : ""}
+    <button type="button" class="camx">Cancel</button>
+    <button type="button" class="camshut" aria-label="Take photo"><span></span></button>`;
+  document.body.appendChild(ov);
+  const v = ov.querySelector("video"); v.srcObject = stream;
+  try { await v.play(); } catch (e) {}
+  const track = stream.getVideoTracks()[0];
+  try { const caps = track.getCapabilities ? track.getCapabilities() : {}; if (caps.focusMode && caps.focusMode.includes("continuous")) await track.applyConstraints({ advanced: [{ focusMode: "continuous" }] }); } catch (e) {}
+  return new Promise(done => {
+    let finished = false;
+    const close = val => { if (finished) return; finished = true; camClose = null; stream.getTracks().forEach(t => t.stop()); ov.remove(); done(val); };
+    camClose = close;
+    ov.querySelector(".camx").onclick = () => close(null);
+    ov.querySelector(".camalt").onclick = () => { finished = true; camClose = null; stream.getTracks().forEach(t => t.stop()); ov.remove(); viaInput(input).then(done); };
+    ov.querySelector(".camshut").onclick = () => {
+      if (!v.videoWidth) return;
+      const c = document.createElement("canvas"); c.width = v.videoWidth; c.height = v.videoHeight;
+      c.getContext("2d").drawImage(v, 0, 0, c.width, c.height);
+      ov.classList.add("flash");
+      c.toBlob(b => close(b), "image/jpeg", 0.92);
+    };
+  });
+}
 async function shrink(file) {
   const img = await loadImg(file), max = 1600, sc = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
   const c = document.createElement("canvas"); c.width = Math.round(img.naturalWidth * sc); c.height = Math.round(img.naturalHeight * sc);
@@ -603,7 +710,7 @@ async function sendClose(correction) {
   await DB.put({ id: D.id, kind: "close", created: Date.now(), body, label: `Shift ${S.shift} · ${niceDate(S.date)} · ${U.name}` });
   const res = (await flush()).find(x => x.id === D.id);
   if (res && !res.res.ok && res.res.alreadySent) { S.screen = "dupe"; S.dupe = res.res; render(); return; }
-  store.del("sm_draft_" + U.name);
+  clearDraft("close", U.name);
   S.result = res ? res.res : null; S.local = local; S.sentAs = { name: U.name, shift: S.shift, date: S.date };
   S.screen = "done"; U = null; render(); refresh().then(() => { if (S.screen === "done") render(); });
 }

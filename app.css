@@ -104,3 +104,20 @@ input.pin{font-size:24px;letter-spacing:.5em;text-align:center;max-width:220px}
 .toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(env(safe-area-inset-bottom,0px) + 18px);width:min(560px,calc(100% - 32px));background:var(--ink);color:var(--surface);padding:12px 16px;border-radius:12px;font-size:14px;z-index:20}
 .big-ok{width:72px;height:72px;border-radius:50%;display:grid;place-items:center;font-size:34px;font-weight:800;margin:0 auto}
 .center{text-align:center;display:flex;flex-direction:column;gap:12px;align-items:center;margin:auto 0}
+
+/* Unfinished work on the home screen */
+.resume{display:flex;flex-direction:column;gap:8px;margin:12px 0 4px}
+.resume>div{display:flex;align-items:center;justify-content:space-between;gap:10px;background:var(--warn-soft);color:var(--ink);border:1px solid var(--warn);border-radius:12px;padding:10px 12px;font-size:14px}
+.resume .chip{white-space:nowrap}
+
+/* In-app camera: shutter in the bottom-right corner, easy to reach holding the tablet */
+.camov{position:fixed;inset:0;z-index:50;background:#000;color:#fff;display:block}
+.camov video{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#000}
+.camtop{position:absolute;top:0;left:0;right:0;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:calc(env(safe-area-inset-top,0px) + 12px) 16px 12px;background:linear-gradient(rgba(0,0,0,.65),rgba(0,0,0,0));font-weight:600;font-size:16px}
+.camalt{background:rgba(255,255,255,.15);color:#fff;border:1px solid rgba(255,255,255,.5);border-radius:999px;padding:6px 12px;font-size:13px;white-space:nowrap;cursor:pointer}
+.camx{position:absolute;left:20px;bottom:calc(env(safe-area-inset-bottom,0px) + 34px);background:rgba(0,0,0,.55);color:#fff;border:1px solid rgba(255,255,255,.6);border-radius:999px;padding:12px 20px;font-size:16px;cursor:pointer}
+.camshut{position:absolute;right:28px;bottom:calc(env(safe-area-inset-bottom,0px) + 24px);width:88px;height:88px;border-radius:50%;border:5px solid #fff;background:rgba(255,255,255,.2);padding:0;cursor:pointer;display:grid;place-items:center}
+.camshut span{display:block;width:66px;height:66px;border-radius:50%;background:#fff}
+.camshut:active span{transform:scale(.92)}
+.camaim{position:absolute;left:8%;right:8%;top:38%;height:24%;border:3px dashed rgba(255,255,255,.85);border-radius:12px;pointer-events:none}
+.camov.flash::after{content:"";position:absolute;inset:0;background:#fff;opacity:.6}
