@@ -180,7 +180,8 @@ SCREENS.home = () => {
   }).join("");
   const drafts = openDrafts();
   const resume = drafts.length ? `<div class="resume">${drafts.slice(0, 3).map((d, i) => `<div><span><b>Unfinished ${d.kind === "open" ? "opening" : "close"}</b> · ${esc(d.name)} · Shift ${d.S.shift} · ${d.kind === "open" ? "step " + (d.S.step + 1) + " of 2" : "step " + (d.S.step + 1) + " of 5"}</span>
-    <button class="chip" type="button" data-r="${i}">Pick it up</button></div>`).join("")}</div>` : "";
+    <span class="stack" style="gap:4px;align-items:center"><button class="chip" type="button" data-r="${i}">Pick it up</button>
+    <button class="link" type="button" data-x="${i}" style="font-size:13px">Remove</button></span></div>`).join("")}</div>` : "";
   return `<h2>Hi! Who's working?</h2>${resume}
   <div class="field"><label for="who">Name</label><select id="who"><option value="">Pick your name</option>${staff.map(s => `<option ${s.name === S.name ? "selected" : ""}>${esc(s.name)}</option>`).join("")}</select></div>
   <div class="field"><label for="pin">${firstTime ? "Pick a 4-digit PIN" : "PIN"}</label><input class="pin" id="pin" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="off">
@@ -203,6 +204,12 @@ BINDS.home = () => {
   if (!B) return;
   $("#who").onchange = e => { S.name = e.target.value; render(); };
   const drafts = openDrafts();
+  // Remove an unfinished one that's no longer needed (already sent another way, or started by mistake). Tap twice.
+  $$(".resume [data-x]").forEach(b => b.onclick = () => {
+    const d = drafts[+b.dataset.x];
+    if (!b.dataset.confirm) { b.dataset.confirm = "1"; b.textContent = "Tap again to remove"; return; }
+    clearDraft(d.kind, d.name); render(); toast(`Removed ${d.name}'s unfinished ${d.kind === "open" ? "opening" : "close"}.`);
+  });
   $$(".resume [data-r]").forEach(b => b.onclick = () => {
     const d = drafts[+b.dataset.r]; S.resume = { name: d.name, kind: d.kind, shift: d.S.shift, date: d.S.date, step: d.S.step, at: d.at };
     S.name = d.name; S.screen = "resume"; render(); const p = $("#pin"); if (p) p.focus();
@@ -291,8 +298,16 @@ const PDB = {
   get(k) { return this.run("readonly", s => s.get(k)).catch(() => null); },
   del(k) { return this.run("readwrite", s => s.delete(k)).catch(() => {}); }
 };
+// Only real work is kept: just looking at a screen (or an opening reopened to check it) leaves nothing to pick up.
+function hasWork(d) {
+  if (!d) return false;
+  const filled = o => Object.values(o || {}).some(v => v !== "" && v !== null && v !== undefined && v !== false);
+  return filled(d.counts) || filled(d.reports) || Object.values(d.slots || {}).some(x => x && x.end !== null && x.end !== undefined && x.end !== "")
+    || !!(d.note && String(d.note).trim()) || !!(d.photos && (d.photos.pos || d.photos.lotto || (d.photos.extra || []).length));
+}
 function saveDraft() {
   if (!D || !U || (D.kind !== "close" && D.kind !== "open")) return;
+  if (!hasWork(D)) { store.del(draftKey(D.kind, U.name)); return; }
   store.set(draftKey(D.kind, U.name), { D: { ...D, photos: { pos: null, lotto: null, extra: [] } },
     S: { shift: S.shift, date: S.date, step: D.kind === "open" ? (S.ostep || 0) : S.step }, at: Date.now(), name: U.name, kind: D.kind });
 }
@@ -315,7 +330,8 @@ function openDrafts() {
     for (let i = 0; i < localStorage.length; i++) {
       const k = localStorage.key(i); if (!/^sm_o?draft_/.test(k)) continue;
       const d = store.get(k, null);
-      if (d && d.name && d.S && Date.now() - d.at < DRAFT_HOURS * 3600000) out.push(d);
+      if (d && d.name && d.S && Date.now() - d.at < DRAFT_HOURS * 3600000 && hasWork(d.D)) out.push(d);
+      else if (d && d.D && !hasWork(d.D)) { localStorage.removeItem(k); i--; }   // nothing entered: not worth picking up
     }
   } catch (e) {}
   return out.sort((a, b) => b.at - a.at);
