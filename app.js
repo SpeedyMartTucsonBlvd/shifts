@@ -130,6 +130,7 @@ function stepsBar() {
 }
 function render() {
   const sc = $("#screen"); stepsBar(); if (S.screen !== "home") armBack();
+  if (S.screen === "close" || S.screen === "open") saveDraft();
   const fn = SCREENS[S.screen] || SCREENS.home;
   sc.innerHTML = fn();
   (BINDS[S.screen] || (() => {}))();
@@ -147,8 +148,11 @@ function bindCommon() {
   const p = $("#prev"); if (p) p.onclick = goBack;
   const nx = $("#next"); if (nx && S.screen === "close") nx.onclick = () => { S.step++; saveDraft(); render(); window.scrollTo(0, 0); };
   $$("input.amt").forEach(inp => inp.oninput = () => onAmt(inp));
+  const fr = $("#fresh"); if (fr) fr.onclick = () => { if (!fr.dataset.confirm) { fr.dataset.confirm = "1"; fr.textContent = "Tap again to throw away the unfinished one"; return; } startFresh(); };
 }
 function goBack() {
+  saveDraft();
+  if (S.screen === "resume") S.resume = null;
   if (S.screen === "edit") { S.screen = "hist"; render(); return; }
   if (S.screen === "close" && S.step > 0) { S.step--; render(); window.scrollTo(0, 0); return; }
   S.screen = "home"; render();
@@ -200,8 +204,8 @@ BINDS.home = () => {
   $("#who").onchange = e => { S.name = e.target.value; render(); };
   const drafts = openDrafts();
   $$(".resume [data-r]").forEach(b => b.onclick = () => {
-    const d = drafts[+b.dataset.r]; S.name = d.name; S.shift = d.S.shift; S.date = d.S.date; render();
-    toast(`Enter ${d.name}'s PIN, then tap ${d.kind === "open" ? "Open my shift" : "Close my shift"}.`); const p = $("#pin"); if (p) p.focus();
+    const d = drafts[+b.dataset.r]; S.resume = { name: d.name, kind: d.kind, shift: d.S.shift, date: d.S.date, step: d.S.step, at: d.at };
+    S.name = d.name; S.screen = "resume"; render(); const p = $("#pin"); if (p) p.focus();
   });
   $$("#seg button").forEach(b => b.onclick = () => { S.shift = +b.dataset.s; const pin = $("#pin").value; render(); $("#pin").value = pin; });
   $("#chDate").onclick = () => { $("#dateIn").hidden = false; $("#dateIn").focus(); };
@@ -219,6 +223,32 @@ BINDS.home = () => {
   const gh = $("#goHist"); if (gh) gh.onclick = go("hist");
   $("#goTest").onclick = () => { S.screen = "test"; render(); };
   DB.all().then(items => { const b = $("#goOutbox"); if (b && items.length) { b.hidden = false; b.textContent = `Unsent shifts (${items.length})`; b.onclick = () => { S.screen = "outbox"; render(); }; } }).catch(() => {});
+};
+// "Pick it up": just the PIN, then straight back to the step they were on.
+SCREENS.resume = () => {
+  const r = S.resume || {};
+  setBar("Pick it up", r.name || "", true);
+  const t = r.at ? new Date(r.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "";
+  return `<h2>Pick up where you left off</h2>
+  <div class="card"><div class="li"><span><b>${esc(r.name)}'s ${r.kind === "open" ? "opening" : "close"}</b> · Shift ${r.shift}<br>
+    <span class="hint">${r.date ? niceDate(r.date) : ""} · started ${esc(t)} · was on step ${(r.step || 0) + 1} of ${r.kind === "open" ? 2 : 5}</span></span></div></div>
+  <div class="field"><label for="pin">${esc(r.name)}'s PIN</label><input class="pin" id="pin" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="off"></div>
+  <p class="hint bad" id="homeErr" hidden></p>
+  <div class="stack" style="margin-top:auto"><button class="btn" id="goResume" type="button">Continue</button>
+  <button class="btn ghost" id="prev" type="button">Cancel</button></div>`;
+};
+BINDS.resume = () => {
+  const go = async () => {
+    const r = S.resume; if (!r) return;
+    const btn = $("#goResume"); if (btn.disabled) return;
+    S.name = r.name; btn.disabled = true; btn.textContent = "Checking…";
+    const ok = await signIn(); if (!ok) { btn.disabled = false; btn.textContent = "Continue"; return; }
+    S.resume = null;
+    if (r.kind === "open") startOpen(); else startClose();
+  };
+  $("#goResume").onclick = go;
+  $("#pin").onkeydown = e => { if (e.key === "Enter") go(); };
+  $("#pin").oninput = e => { if (/^\d{4}$/.test(e.target.value)) go(); };
 };
 async function signIn() {
   const err = $("#homeErr"); err.hidden = true;
@@ -268,9 +298,16 @@ function saveDraft() {
 }
 function savePhotos() { if (D && U && D.kind === "close") PDB.set(draftKey("close", U.name), D.photos); }
 function clearDraft(kind, name) { store.del(draftKey(kind, name)); if (kind === "close") PDB.del(draftKey("close", name)); }
+// A person's unfinished work is theirs to pick up even if the Shift buttons or the date moved since (wrong shift tapped,
+// past the day's start hour, tablet restarted). It comes back with the shift and date it was started under.
 function loadDraft(kind) {
   const saved = store.get(draftKey(kind, U.name), null);
-  return saved && Date.now() - saved.at < DRAFT_HOURS * 3600000 && saved.S.shift === S.shift && saved.S.date === S.date ? saved : null;
+  return saved && saved.D && saved.S && Date.now() - saved.at < DRAFT_HOURS * 3600000 ? saved : null;
+}
+function adoptDraft(saved) {
+  S.shift = saved.S.shift; S.date = saved.S.date || S.date; S.dateManual = S.date !== businessDate();
+  const t = new Date(saved.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  toast(`Picked up your Shift ${S.shift} ${saved.kind === "open" ? "opening" : "close"} from ${t}.`, 5000);
 }
 function openDrafts() {
   const out = [];
@@ -286,19 +323,29 @@ function openDrafts() {
 async function startClose() {
   const saved = loadDraft("close");
   if (saved) {
-    D = saved.D; S.step = saved.S.step;
+    D = saved.D; S.step = saved.S.step || 0;
+    D.photos = { pos: null, lotto: null, extra: [] };
     const ph = await PDB.get(draftKey("close", U.name));
     if (ph && ph.extra) D.photos = ph;
-    toast("Picked up where you left off.");
-  } else { D = newDraft("close"); S.step = 0; }
+    adoptDraft(saved); S.resumed = true;
+  } else { D = newDraft("close"); S.step = 0; S.resumed = false; }
   S.screen = "close"; render();
 }
 function startOpen() {
   const saved = loadDraft("open");
-  if (saved) { D = saved.D; S.ostep = saved.S.step; toast("Picked up where you left off."); }
-  else { D = newDraft("open"); S.ostep = 0; }
+  if (saved) { D = saved.D; S.ostep = saved.S.step || 0; adoptDraft(saved); S.resumed = true; }
+  else { D = newDraft("open"); S.ostep = 0; S.resumed = false; }
   S.screen = "open"; render();
 }
+// "Start over" on a picked-up close or opening: throws away the unfinished one.
+function startFresh() {
+  clearDraft(D.kind, U.name); const kind = D.kind;
+  S.dateManual = false; S.date = businessDate(); S.resumed = false;
+  D = newDraft(kind); S.step = 0; S.ostep = 0; render(); toast("Started a new " + (kind === "open" ? "opening." : "close."));
+}
+// Save before the page goes away (app switched, closed, tablet sleeping).
+window.addEventListener("pagehide", () => saveDraft());
+window.addEventListener("beforeunload", () => saveDraft());
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "hidden") { saveDraft(); return; }
   // Tablet left on overnight: pick up today's date and the latest numbers when someone comes back to it.
@@ -343,7 +390,14 @@ function posSummary(c) {
     const fromSafe = Object.entries(SAFE_BILL).filter(([, [bk]]) => bk === k).reduce((a, [sk, [, per]]) => a + n(c[sk]) * per, 0);
     if (drawer + fromSafe > 0) h += line(l, drawer + fromSafe, fromSafe ? `${drawer} in drawer + ${fromSafe} in safe` : "");
   });
-  return (h || line("Nothing counted yet", "")) + line("<b>Total (drawer + safe)</b>", money(regTotal(c) + safeTotal(c)));
+  return lastCloseLine() + (h || line("Nothing counted yet", "")) + line("<b>Total (drawer + safe)</b>", money(regTotal(c) + safeTotal(c)));
+}
+// The last shift's closing count, to enter in the POS too. It's what this shift started with, so it's how the POS knows what to expect.
+function lastCloseLine() {
+  const lc = U && U.lastClose;
+  if (!lc) return U && !U.verified ? `<div class="lastclose"><span>Last shift's close<small>Not available without internet</small></span></div>` : "";
+  const who = `Shift ${lc.shift}${lc.date && lc.date !== S.date ? " (" + niceDate(lc.date) + ")" : ""} · ${esc(lc.cashier)}`;
+  return `<div class="lastclose"><span>Last shift's close<small>${who} · drawer ${money(lc.register)} + safe ${money(lc.safe)}</small></span><b class="num">${money(r2(lc.register + lc.safe))}</b></div>`;
 }
 function onAmt(inp) {
   const [g, k] = inp.id.split("-");
@@ -381,14 +435,14 @@ SCREENS.open = () => {
   return `<h2>Opening count</h2><p class="hint">${first ? "Count the drawer, then scan the lottery to start the day." : "Optional. Count when it's quiet. The app checks your count against the last close."}</p>
   ${countBlock(D.counts)}<div class="sum" id="cmp">${openCompare()}</div>
   <div class="btnrow"><button class="btn ghost" type="button" id="prev">Back</button><button class="btn" type="button" id="oNext">Next: scan lottery</button></div>
-  ${first ? "" : `<button class="link" type="button" id="saveOpen" style="align-self:center">Save without scanning the lottery</button>`}`;
+  ${first ? "" : `<button class="link" type="button" id="saveOpen" style="align-self:center">Save without scanning the lottery</button>`}${freshLink()}`;
 };
 BINDS.open = () => {
   const nx = $("#oNext"); if (nx) nx.onclick = () => { S.ostep = 1; saveDraft(); render(); window.scrollTo(0, 0); };
   const bk = $("#oBack"); if (bk) bk.onclick = () => { S.ostep = 0; saveDraft(); render(); window.scrollTo(0, 0); };
   if (S.ostep === 1) bindLottery();
   const sv = $("#saveOpen"); if (sv) sv.onclick = async () => {
-    const slots = S.ostep === 1 ? (B.slots || []).map(st => { const d = D.slots[st.slot]; return d && d.end !== null && d.end !== undefined && d.end !== "" && (d.game || st.game) && (d.pack || st.pack) ? { slot: st.slot, game: d.game || st.game, pack: d.pack || st.pack, end: d.end, price: (gameInfo(d.game || st.game) || {}).price } : null; }).filter(Boolean) : [];
+    const slots = S.ostep === 1 ? (B.slots || []).map(st => { const d = D.slots[st.slot]; return d && d.end !== null && d.end !== undefined && d.end !== "" && (d.game || st.game) && (d.pack || st.pack) ? { slot: st.slot, game: d.game || st.game, pack: d.pack || st.pack, end: d.end, price: (gameInfo(d.game || st.game) || {}).price, pulled: !!d.pulled } : null; }).filter(Boolean) : [];
     const body = { action: "open", id: D.id, name: U.name, pin: U.pin, date: S.date, shift: S.shift,
       registerTotal: regTotal(D.counts), safeTotal: safeTotal(D.counts), counts: D.counts, slots,
       newGames: Object.entries(D.newGames).map(([game, price]) => ({ game, price })) };
@@ -409,8 +463,9 @@ BINDS.open = () => {
 };
 
 // ---------- Close: step 1 count ----------
+const freshLink = () => S.resumed ? `<button class="link" type="button" id="fresh" style="align-self:center">Wrong shift? Start a new ${D.kind === "open" ? "opening" : "close"} instead</button>` : "";
 function stepCount() {
-  return `<h2>Count the drawer</h2><p class="hint">Count coins by roll and loose, bills by number. Totals add up as you type.</p>${countBlock(D.counts)}${nav()}`;
+  return `<h2>Count the drawer</h2><p class="hint">Count coins by roll and loose, bills by number. Totals add up as you type.</p>${countBlock(D.counts)}${nav()}${freshLink()}`;
 }
 
 // ---------- Close: step 2 lottery ----------
@@ -421,25 +476,45 @@ function gameInfo(g) {
   if (D && D.newGames[k]) return { price: D.newGames[k], per: B.packSizes[D.newGames[k]] };
   return null;
 }
+// Packs are followed wherever they go: a pack moved to another slot keeps counting from its last number.
+const hasEnd = d => !!d && d.end !== null && d.end !== undefined && d.end !== "";
+function prevPacks() { const m = {}; (B.slots || []).forEach(o => { if (o.pack && o.ticket !== null && o.ticket !== undefined) m[o.pack] = o; }); return m; }
+const packNow = o => { const d = D.slots[o.slot]; return hasEnd(d) ? (d.pack || o.pack) : null; };
 function slotCalc(st) {
   const d = D.slots[st.slot];
-  if (!d || d.end === null || d.end === undefined || d.end === "" || !(d.game || st.game) || !(d.pack || st.pack)) return { state: "todo" };
+  if (!hasEnd(d) || !(d.game || st.game) || !(d.pack || st.pack)) return { state: "todo" };
   const gEnd = gameInfo(d.game || st.game);
   if (!gEnd) return { state: "price" };
   const pk = d.pack || st.pack;
   if (gEnd.per && d.end >= gEnd.per) return { state: "toobig", d, per: gEnd.per };
-  const other = (B.slots || []).find(o => o.slot !== st.slot && ((D.slots[o.slot] && D.slots[o.slot].pack) || o.pack) === pk);
+  // The same pack entered in two slots right now: one of them is wrong.
+  const other = (B.slots || []).find(o => o.slot !== st.slot && packNow(o) === pk);
   if (other) return { state: "dupe", d, other: other.slot };
-  if (st.ticket === null || !st.pack) return { state: "first", d };
-  const gOld = gameInfo(st.game) || gEnd;
-  const isNew = pk !== st.pack;
-  let sold, dollars;
-  if (isNew) { const left = Math.max(0, (gOld.per || 0) - st.ticket); sold = left + d.end; dollars = left * gOld.price + d.end * gEnd.price; }
-  else { sold = d.end - st.ticket; dollars = sold * gEnd.price; }
-  if (sold < 0) return { state: "backwards", sold, d };
+  const from = prevPacks()[pk];
+  let sold, dollars, start, isNew = false, moved = null, left = 0, pulled = false;
+  if (from) {
+    start = from.ticket; sold = d.end - start; dollars = sold * gEnd.price;
+    if (from.slot !== st.slot) moved = from.slot;
+  } else if (st.ticket === null || st.ticket === undefined || !st.pack) {
+    return { state: "first", d };
+  } else { isNew = true; start = 0; sold = d.end; dollars = d.end * gEnd.price; }
+  // The slot had a different pack before. If that pack isn't in another slot now, it was sold out (its leftover counts as sold)
+  // or pulled out (the cashier says so, nothing extra sold).
+  if (pk !== st.pack && st.pack && st.ticket !== null && st.ticket !== undefined) {
+    const oldMovedTo = (B.slots || []).find(o => o.slot !== st.slot && packNow(o) === st.pack);
+    if (!oldMovedTo) {
+      const gOld = gameInfo(st.game) || gEnd;
+      pulled = !!d.pulled;
+      left = pulled ? 0 : Math.max(0, (gOld.per || 0) - st.ticket);
+      sold += left; dollars += left * gOld.price;
+    }
+  }
+  if (sold < 0) return { state: "backwards", sold, d, start };
   const big = sold > BIG_TICKETS || dollars > BIG_DOLLARS;
-  return { state: big && !d.ok ? "check" : "ok", sold, dollars: r2(dollars), isNew, d, price: gEnd.price, big,
-    left: isNew ? Math.max(0, (gOld.per || 0) - st.ticket) : 0 };
+  // Moved here from a slot that hasn't been scanned yet: ask, in case it's really that slot's ticket.
+  const movedAsk = moved !== null && !hasEnd(D.slots[moved]);
+  return { state: (big || movedAsk) && !d.ok ? "check" : "ok", sold, dollars: r2(dollars), isNew, moved, movedAsk, d, price: gEnd.price, big,
+    left, pulled, start };
 }
 // One slot selling more than this in one shift gets a "double-check" before it counts.
 const BIG_TICKETS = 30, BIG_DOLLARS = 150;
@@ -448,66 +523,107 @@ function lottoProblems() { return (B.slots || []).filter(st => LOTTO_BAD.include
 function lotteryDollars() { return r2((B.slots || []).reduce((a, st) => { const c = slotCalc(st); return a + (c.state === "ok" ? c.dollars : 0); }, 0)); }
 function stepLottery() {
   return `<h2>Scan the scratchers</h2>
-  <p class="hint">For each slot, tap <b>Scan</b> and take a photo of the long barcode on the back of the next ticket. If it won't read, tap <b>Type it</b>.</p>
+  <p class="hint">${lottoMode() === "type" ? "Type the number of the next ticket in each slot (3 digits, like 024). If a slot has a new pack, tap <b>New pack</b>." : "For each slot, tap <b>Scan</b> and take a photo of the long barcode on the back of the next ticket. If it won't read, tap <b>Type it</b>."}</p>
   ${lotteryList(false)}
-  ${(() => { const np = (B.slots || []).map(slotCalc).filter(c => c.isNew).length; return np ? `<p class="hint">You scanned ${np} new pack${np > 1 ? "s" : ""}. Tickets loaded on the lottery report (${money(n(D.reports.loaded))}) should include ${np > 1 ? "them" : "it"}.</p>` : ""; })()}
+  ${(() => { const np = (B.slots || []).map(slotCalc).filter(c => c.isNew).length; return np ? `<p class="hint">You entered ${np} new pack${np > 1 ? "s" : ""}. Tickets loaded on the lottery report (${money(n(D.reports.loaded))}) should include ${np > 1 ? "them" : "it"}.</p>` : ""; })()}
   ${nav()}`;
 }
+// Scan barcodes or type ticket numbers. Remembered on this device.
+const lottoMode = () => store.get("sm_lotto_mode", "scan");
 function lotteryList(opening) {
-  const slots = B.slots || [];
+  const slots = B.slots || [], typing = lottoMode() === "type";
   const done = slots.filter(st => ["ok", "first"].includes(slotCalc(st).state)).length;
-  return `<div class="group"><h3><span>Slots</span><span>${done} of ${slots.length} done</span></h3><div class="slots">
+  const prevPk = prevPacks();
+  return `<div class="seg lmode" role="group" aria-label="How to enter tickets"><button type="button" data-m="scan" aria-pressed="${!typing}">Scan barcodes</button><button type="button" data-m="type" aria-pressed="${typing}">Type ticket numbers</button></div>
+  <div class="group"><h3><span>Slots</span><span>${done} of ${slots.length} done</span></h3><div class="slots">
   ${slots.map(st => {
     const c = slotCalc(st), d = D.slots[st.slot] || {}, g = gameInfo(d.game || st.game);
     const priceTag = g ? "$" + g.price : "";
-    let main, meta = `Game ${esc(d.game || st.game || "?")} · Pack ${esc(d.pack || st.pack || "?")}`;
+    const pk = d.pack || st.pack, game = d.game || st.game;
+    let main, meta = `Game ${esc(game || "?")} · Pack ${esc(pk || "?")}`;
     if (c.state === "todo") main = st.ticket === null ? "No starting number yet" : `Was showing ${pad3(st.ticket)}`;
     else if (c.state === "first") main = `Starting number ${pad3(d.end)} saved`;
     else if (c.state === "price") main = `New game ${esc(d.game)}. What's the ticket price?`;
-    else if (c.state === "backwards") main = `${pad3(st.ticket)} → ${pad3(d.end)}: number went down. Rescan, or type the ticket number.`;
+    else if (c.state === "backwards") main = `${pad3(c.start)} → ${pad3(d.end)}: number went down. Rescan, or type the ticket number.`;
     else if (c.state === "toobig") main = `Ticket ${pad3(d.end)} can't be right. This pack only has ${c.per} tickets (000–${pad3(c.per - 1)}). Rescan or retype.`;
-    else if (c.state === "dupe") main = `That ticket is from slot ${c.other}'s pack. Scan the ticket in slot ${st.slot}.`;
+    else if (c.state === "dupe") main = `Slot ${c.other} has this same pack. Check the ticket in slot ${st.slot}.`;
+    else if (c.state === "check" && c.left > 0 && !c.movedAsk) main = `${c.isNew ? "New pack. " : ""}Slot ${st.slot}'s old pack (game ${esc(st.game)}) isn't in any slot now. Last count said it still had ${c.left} tickets (${money(c.left * ((gameInfo(st.game) || {}).price || 0))}). Were they all sold?`;
+    else if (c.state === "check" && c.movedAsk) main = `This pack was in slot ${c.moved}. Did you move it here? (If so, slot ${c.moved} has a different pack now. Enter that one too.)`;
     else if (c.state === "check") main = c.isNew && c.left > 0
-      ? `New pack. Last count said the old pack still had ${c.left} tickets (${money(c.left * (gameInfo(st.game) || {}).price || 0)}). Were they all sold?`
-      : `${pad3(st.ticket)} → ${pad3(d.end)} · ${c.sold} tickets (${money(c.dollars)}) in one shift. Is that right?`;
+      ? `New pack. Last count said the old pack still had ${c.left} tickets (${money(c.left * ((gameInfo(st.game) || {}).price || 0))}). Were they all sold?`
+      : `${pad3(c.start)} → ${pad3(d.end)} · ${c.sold} tickets (${money(c.dollars)}) in one shift. Is that right?`;
     else if (opening && c.sold === 0) main = `${pad3(d.end)} · matches last close`;
-    else if (opening) main = `${pad3(st.ticket)} → ${pad3(d.end)} · ${c.sold} gone since last close · ${money(c.dollars)}`;
-    else main = `${pad3(st.ticket)} → ${pad3(d.end)} · ${c.sold} sold · ${money(c.dollars)}`;
-    const pills = (c.isNew ? `<span class="pill info">New pack</span>` : "") + (["backwards", "toobig", "dupe"].includes(c.state) ? `<span class="pill bad">Rescan</span>` : "") + (c.state === "check" ? `<span class="pill warn">Double-check</span>` : "") + (c.state === "first" ? `<span class="pill info">First count</span>` : "");
-    const checkBtns = c.state === "check" ? `<div class="extra"><button type="button" class="chip okbig" data-n="${st.slot}">Yes, that's right</button><button type="button" class="chip retry" data-n="${st.slot}">Rescan</button>${d.manual ? "" : `<button type="button" class="link type2" data-n="${st.slot}">Type it</button>`}</div>` : "";
-    const extra = checkBtns + (c.state === "price" ? `<div class="extra">${PRICES.map(p => `<button type="button" class="chip pr" data-n="${st.slot}" data-p="${p}">$${p}</button>`).join("")}</div>`
-      : d.manual ? `<div class="extra">${st.game ? "" : `<input class="tgm" data-n="${st.slot}" inputmode="numeric" maxlength="4" placeholder="Game #" aria-label="Slot ${st.slot} game number" value="${esc(d.game || "")}">`}
-          <input class="tix" data-n="${st.slot}" inputmode="numeric" maxlength="3" placeholder="Ticket # showing" aria-label="Slot ${st.slot} ticket number" value="${d.end ?? ""}">
-          <input class="tpk" data-n="${st.slot}" inputmode="numeric" placeholder="${st.pack ? "Pack # (if new)" : "Pack #"}" aria-label="Slot ${st.slot} pack number" value="${d.pack && d.pack !== st.pack ? esc(d.pack) : ""}"></div>` : "");
+    else if (opening) main = `${pad3(c.start)} → ${pad3(d.end)} · ${c.sold} gone since last close · ${money(c.dollars)}`;
+    else main = `${pad3(c.start)} → ${pad3(d.end)} · ${c.sold} sold · ${money(c.dollars)}`;
+    const pills = (c.isNew ? `<span class="pill info">New pack</span>` : "") + (c.moved ? `<span class="pill info">Moved from slot ${c.moved}</span>` : "")
+      + (c.pulled ? `<span class="pill info">Old pack pulled</span>` : "")
+      + (["backwards", "toobig", "dupe"].includes(c.state) ? `<span class="pill bad">Fix</span>` : "") + (c.state === "check" ? `<span class="pill warn">Double-check</span>` : "") + (c.state === "first" ? `<span class="pill info">First count</span>` : "");
+    let checkBtns = "";
+    if (c.state === "check") {
+      const yes = c.movedAsk ? "Yes, I moved it" : c.left > 0 ? "Yes, all sold" : "Yes, that's right";
+      checkBtns = `<div class="extra"><button type="button" class="chip okbig" data-n="${st.slot}">${yes}</button>`
+        + (c.left > 0 && !c.movedAsk ? `<button type="button" class="chip pull" data-n="${st.slot}">No, it was pulled out</button>` : "")
+        + (typing ? "" : `<button type="button" class="chip retry" data-n="${st.slot}">Rescan</button>`) + `</div>`;
+    }
+    if (c.state === "ok" && c.pulled) checkBtns = `<div class="extra"><button type="button" class="link unpull" data-n="${st.slot}">Undo "pulled out"</button></div>`;
+    const showPackBoxes = typing ? (!!d.newPack || !st.pack) : !!d.manual;
+    const packBoxes = showPackBoxes ? `<div class="extra">
+          <input class="tgm" data-n="${st.slot}" inputmode="numeric" maxlength="4" placeholder="Game #" aria-label="Slot ${st.slot} game number" value="${esc(d.game || st.game || "")}">
+          ${typing ? "" : `<input class="tix" data-n="${st.slot}" inputmode="numeric" maxlength="3" placeholder="Ticket # showing" aria-label="Slot ${st.slot} ticket number" value="${d.end ?? ""}">`}
+          <input class="tpk" data-n="${st.slot}" inputmode="numeric" maxlength="6" placeholder="${st.pack ? "New pack #" : "Pack #"}" aria-label="Slot ${st.slot} pack number" value="${d.pack && d.pack !== st.pack ? esc(d.pack) : ""}">
+          ${typing ? `<button type="button" class="chip scan" data-n="${st.slot}">Scan it</button>${st.pack ? `<button type="button" class="link nopack" data-n="${st.slot}">Same pack</button>` : ""}` : ""}</div>` : "";
+    const extra = checkBtns + (c.state === "price" ? `<div class="extra">${PRICES.map(p => `<button type="button" class="chip pr" data-n="${st.slot}" data-p="${p}">$${p}</button>`).join("")}</div>` : packBoxes);
     const doneBtn = ["ok", "first"].includes(c.state);
+    const right = typing
+      ? `<input class="tix tixbox" data-n="${st.slot}" inputmode="numeric" pattern="[0-9]*" maxlength="3" placeholder="###" aria-label="Slot ${st.slot} ticket number" value="${hasEnd(d) ? pad3(d.end) : ""}">
+         ${d.newPack || !st.pack ? "" : `<button type="button" class="link newpk" data-n="${st.slot}" style="font-size:13px">New pack</button>`}`
+      : `<button type="button" class="chip scan ${doneBtn ? "done" : ""}" data-n="${st.slot}">${doneBtn ? "✓ " + pad3(d.end) : "Scan"}</button>
+         ${d.manual ? "" : `<button type="button" class="link type" data-n="${st.slot}" style="font-size:13px">Type it</button>`}`;
     return `<div class="slot"><div class="no">${st.slot}<small>${priceTag}</small></div>
       <div style="min-width:0"><div class="main">${main}</div><div class="meta">${meta} ${pills}</div></div>
-      <div class="stack" style="gap:6px"><button type="button" class="chip scan ${doneBtn ? "done" : ""}" data-n="${st.slot}">${doneBtn ? "✓ " + pad3(d.end) : "Scan"}</button>
-      ${d.manual ? "" : `<button type="button" class="link type" data-n="${st.slot}" style="font-size:13px">Type it</button>`}</div>${extra}</div>`;
+      <div class="stack" style="gap:6px;align-items:center">${right}</div>${extra}</div>`;
   }).join("")}</div>
   <div class="total"><span>${opening ? "Difference from last close" : "Scratcher sales scanned"}</span><span class="num">${money(lotteryDollars())}</span></div></div>
-  ${lottoProblems() ? `<p class="hint bad">Fix the slot${lottoProblems() > 1 ? "s" : ""} marked Rescan or Double-check before you go on.</p>` : ""}
-  ${done < slots.length ? `<p class="hint warn">${slots.length - done} slot${slots.length - done > 1 ? "s" : ""} not done.${opening ? "" : " Unscanned slots count toward the next shift instead."}</p>` : ""}`;
+  ${lottoProblems() ? `<p class="hint bad">Fix the slot${lottoProblems() > 1 ? "s" : ""} marked Fix or Double-check before you go on.</p>` : ""}
+  ${done < slots.length ? `<p class="hint warn">${slots.length - done} slot${slots.length - done > 1 ? "s" : ""} not done.${opening ? "" : " Slots left blank count toward the next shift instead."}</p>` : ""}`;
 }
+function setTicket(k, raw) {
+  const st = B.slots.find(s => s.slot === k), d = D.slots[k] || {};
+  const v = String(raw).replace(/\D/g, "");
+  d.end = v === "" ? null : parseInt(v, 10); d.ok = false; d.game = d.game || st.game; d.pack = d.pack || st.pack; D.slots[k] = d; saveDraft();
+}
+function focusTix(k) { const i = $(`.tix[data-n="${k}"]`); if (i) { i.focus(); try { i.select(); } catch (e) {} } }
 function bindLottery() {
+  $$(".lmode button").forEach(b => b.onclick = () => { store.set("sm_lotto_mode", b.dataset.m); render(); });
   $$(".scan").forEach(b => b.onclick = () => pickBarcode(+b.dataset.n));
-  $$(".type").forEach(b => b.onclick = () => { const k = +b.dataset.n; D.slots[k] = { ...(D.slots[k] || {}), manual: true }; render(); const i = $(`.tix[data-n="${k}"]`); if (i) i.focus(); });
-  $$(".tix").forEach(i => i.onchange = () => {
-    const k = +i.dataset.n, st = B.slots.find(s => s.slot === k), d = D.slots[k] || {};
-    d.end = i.value === "" ? null : parseInt(i.value, 10); d.ok = false; d.game = d.game || st.game; d.pack = d.pack || st.pack; D.slots[k] = d; saveDraft(); render();
+  $$(".type").forEach(b => b.onclick = () => { const k = +b.dataset.n; D.slots[k] = { ...(D.slots[k] || {}), manual: true }; render(); focusTix(k); });
+  const typing = lottoMode() === "type", order = (B.slots || []).map(s => s.slot);
+  const nextSlot = k => order[order.indexOf(k) + 1];
+  $$(".tix").forEach(i => {
+    const k = +i.dataset.n;
+    i.onchange = () => { setTicket(k, i.value); render(); };
+    if (typing) {
+      // 3 digits typed: save it and jump to the next slot, so the whole dispenser goes quickly.
+      i.oninput = () => { const v = i.value.replace(/\D/g, ""); if (v.length >= 3) { i.onchange = null; setTicket(k, v); render(); const nx = nextSlot(k); if (nx) focusTix(nx); } };
+      i.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); i.onchange = null; setTicket(k, i.value); render(); const nx = nextSlot(k); if (nx) focusTix(nx); } };
+    }
   });
+  $$(".newpk").forEach(b => b.onclick = () => { const k = +b.dataset.n; D.slots[k] = { ...(D.slots[k] || {}), newPack: true }; saveDraft(); render(); const t = $(`.tpk[data-n="${k}"]`); if (t) t.focus(); });
+  $$(".nopack").forEach(b => b.onclick = () => { const k = +b.dataset.n, st = B.slots.find(s => s.slot === k), d = D.slots[k] || {}; d.newPack = false; d.pack = st.pack; d.game = st.game; d.pulled = false; D.slots[k] = d; saveDraft(); render(); });
   $$(".tgm").forEach(i => i.onchange = () => {
     const k = +i.dataset.n, d = D.slots[k] || {}, v = i.value.replace(/\D/g, "");
     d.game = v ? v.padStart(4, "0") : ""; D.slots[k] = d; saveDraft(); render();
   });
   $$(".tpk").forEach(i => i.onchange = () => {
     const k = +i.dataset.n, st = B.slots.find(s => s.slot === k), d = D.slots[k] || {};
-    d.pack = i.value.replace(/\D/g, "") ? i.value.replace(/\D/g, "").padStart(6, "0") : st.pack; d.game = d.game || st.game; D.slots[k] = d; saveDraft(); render();
+    d.pack = i.value.replace(/\D/g, "") ? i.value.replace(/\D/g, "").padStart(6, "0") : st.pack; d.game = d.game || st.game; d.ok = false; D.slots[k] = d; saveDraft(); render();
+    if (typing && !hasEnd(d)) focusTix(k);
   });
   $$(".pr").forEach(b => b.onclick = () => { const k = +b.dataset.n, d = D.slots[k]; D.newGames[d.game] = +b.dataset.p; saveDraft(); render(); });
   $$(".okbig").forEach(b => b.onclick = () => { const k = +b.dataset.n; D.slots[k].ok = true; saveDraft(); render(); });
+  $$(".pull").forEach(b => b.onclick = () => { const k = +b.dataset.n; D.slots[k].pulled = true; D.slots[k].ok = false; saveDraft(); render(); });
+  $$(".unpull").forEach(b => b.onclick = () => { const k = +b.dataset.n; D.slots[k].pulled = false; D.slots[k].ok = false; saveDraft(); render(); });
   $$(".retry").forEach(b => b.onclick = () => pickBarcode(+b.dataset.n));
-  $$(".type2").forEach(b => b.onclick = () => { const k = +b.dataset.n; D.slots[k] = { ...(D.slots[k] || {}), manual: true }; render(); const i = $(`.tix[data-n="${k}"]`); if (i) i.focus(); });
   const bad = lottoProblems();
   const nx = $("#next"); if (nx && S.screen === "close") nx.disabled = !!bad;
   const so = $("#saveOpen"); if (so) so.disabled = !!bad;
@@ -532,7 +648,9 @@ async function readTicketPhoto(f, slot) {
   if (!parsed) { D.slots[slot] = { ...(D.slots[slot] || {}), manual: true }; render(); toast(`Couldn't read slot ${slot}. Try again closer and flatter, or type the ticket number.`); return; }
   D.slots[slot] = { end: parsed.ticket, game: parsed.game, pack: parsed.pack };
   saveDraft(); render();
-  if (st.game && parsed.game !== st.game) toast(`Slot ${slot} now has game ${parsed.game} (was ${st.game}). Counted as a new pack.`);
+  const was = prevPacks()[parsed.pack];
+  if (was && was.slot !== slot) toast(`Slot ${slot}: this pack was in slot ${was.slot}. Counting from its last number, ${pad3(was.ticket)}.`);
+  else if (st.game && parsed.game !== st.game) toast(`Slot ${slot} now has game ${parsed.game} (was ${st.game}). Counted as a new pack.`);
   else if (st.pack && parsed.pack !== st.pack) toast(`Slot ${slot}: new pack ${parsed.pack}. The old pack's leftover tickets count as sold.`);
 }
 function parseTicket(text) {
@@ -731,7 +849,7 @@ async function sendClose(correction) {
   if (D.photos.pos) photos.push({ label: "POS report", data: D.photos.pos });
   if (D.photos.lotto) photos.push({ label: "Lottery report", data: D.photos.lotto });
   D.photos.extra.forEach((p, i) => photos.push({ label: "Other " + (i + 1), data: p }));
-  const slots = (B.slots || []).map(st => { const d = D.slots[st.slot]; return d && d.end !== null && d.end !== undefined && d.end !== "" ? { slot: st.slot, game: d.game || st.game, pack: d.pack || st.pack, end: d.end, price: (gameInfo(d.game || st.game) || {}).price } : null; }).filter(Boolean);
+  const slots = (B.slots || []).map(st => { const d = D.slots[st.slot]; return d && d.end !== null && d.end !== undefined && d.end !== "" ? { slot: st.slot, game: d.game || st.game, pack: d.pack || st.pack, end: d.end, price: (gameInfo(d.game || st.game) || {}).price, pulled: !!d.pulled } : null; }).filter(Boolean);
   const reports = {}; reportFields().forEach(([k]) => reports[k] = n(D.reports[k]));
   const body = { action: "close", id: D.id, name: U.name, pin: U.pin, date: S.date, shift: S.shift, last: D.last, correction,
     registerTotal: regTotal(D.counts), safeTotal: safeTotal(D.counts), counts: D.counts, reports, slots,

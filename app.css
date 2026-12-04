@@ -121,3 +121,11 @@ input.pin{font-size:24px;letter-spacing:.5em;text-align:center;max-width:220px}
 .camshut:active span{transform:scale(.92)}
 .camaim{position:absolute;left:8%;right:8%;top:38%;height:24%;border:3px dashed rgba(255,255,255,.85);border-radius:12px;pointer-events:none}
 .camov.flash::after{content:"";position:absolute;inset:0;background:#fff;opacity:.6}
+/* Last shift's close, at the top of "For the POS" */
+.lastclose{display:flex;justify-content:space-between;align-items:center;gap:10px;margin:2px 0 8px;padding:10px 12px;border-radius:10px;background:var(--info-soft,var(--surface-2));border:1px solid var(--line);font-weight:600}
+.lastclose small{display:block;font-weight:400;font-size:12.5px;color:var(--ink-2)}
+.lastclose b{font-size:18px}
+/* Lottery: scan or type */
+.lmode{margin:4px 0 10px}
+.lmode.seg{grid-template-columns:1fr 1fr}
+.slot .tixbox{width:92px;min-height:44px;padding:8px 10px;font-size:18px;text-align:center;font-variant-numeric:tabular-nums;letter-spacing:.06em}
