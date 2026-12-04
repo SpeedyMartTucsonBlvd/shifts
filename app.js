@@ -26,7 +26,7 @@ const SAFE_BILL = { r5: ["ones", 20], r7: ["fives", 10], r8: ["twenties", 3] };
 const SAFE = [["r5", "Row 5 ($1)", "bundles of 20 × $1", 20], ["r7", "Row 7 ($5)", "bundles of 10 × $5", 50], ["r8", "Row 8 ($20)", "bundles of 3 × $20", 60]];
 const POS_FIELDS = [["expected", "Expected cash"], ["posScratch", "Scratcher sales<small>POS line: Online Lottery</small>"], ["posDraw", "Draw game sales<small>POS line: Lotto Sales</small>"], ["posPayout", "Lottery payouts<small>POS lines: Lotto Payout + Online Payout</small>"], ["drops", "Cash drops (total)"]];
 const SHIFT_LOTTO = [["loaded", "Tickets loaded"]];
-const EOD_LOTTO = [["termDraw", "Draw game gross sales"], ["cashes", "Draw game cashes"], ["validations", "Scratcher validations"]];
+const EOD_LOTTO = [["termDraw", "Draw game gross sales"], ["cashes", "Draw total cashes"], ["validations", "Scratcher validations"]];
 const reportFields = () => POS_FIELDS.concat(SHIFT_LOTTO, D && D.last ? EOD_LOTTO : []);
 const PRICES = [1, 2, 3, 5, 10, 20, 30, 50];
 const STEPS = ["Count", "Reports", "Lottery", "Photos", "Review"];
@@ -957,7 +957,7 @@ BINDS.drops = () => {
 let HIST = null, EDIT = null;
 const EDIT_FIELDS = [["register", "Register counted"], ["safe", "Safe counted"], ["expected", "Expected cash"], ["posScratch", "Scratcher sales (Online Lottery)"],
   ["posDraw", "Draw game sales (Lotto Sales)"], ["posPayout", "Lottery payouts"], ["drops", "Cash drops (total)"], ["loaded", "Tickets loaded"]];
-const EDIT_EOD = [["termDraw", "Draw game gross sales"], ["cashes", "Draw game cashes"], ["validations", "Scratcher validations"]];
+const EDIT_EOD = [["termDraw", "Draw game gross sales"], ["cashes", "Draw total cashes"], ["validations", "Scratcher validations"]];
 async function loadHist() {
   try { const r = await apiPost({ action: "history", name: U.name, pin: U.pin }); HIST = r.ok ? r.days : { error: r.error }; }
   catch (e) { HIST = { error: "Review & fix needs the internet. Try again when you're connected." }; }
