@@ -427,7 +427,7 @@ function onAmt(inp) {
     const ps = $("#posSum"); if (ps) ps.innerHTML = posSummary(c);
     if (S.screen === "open" && $("#cmp")) $("#cmp").innerHTML = openCompare();
   }
-  if (g === "r" && D) D.reports[k] = inp.value;
+  if (g === "r" && D) { D.reports[k] = inp.value; if (S.screen === "close" && S.step === 1) updateReportsWarn(); }
   saveDraft();
 }
 
@@ -742,7 +742,7 @@ function stepReports() {
   return `<h2>Numbers from the printouts</h2><p class="hint">Copy these from the POS shift report and the lottery machine's report. You'll take photos of both next.</p>
   ${[["POS shift report", POS_FIELDS], ["Lottery machine report", SHIFT_LOTTO]].map(([h, fs]) => fieldGroup(h, fs)).join("")}
   <label class="check"><input type="checkbox" id="lastR" ${D.last ? "checked" : ""}><span><b>Last shift of the day</b><br><span class="hint">Check this if you're closing out the day. You'll add the end-of-day lottery numbers.</span></span></label>
-  ${D.last ? fieldGroup("Lottery report · end of day", EOD_LOTTO) : ""}
+  ${D.last ? fieldGroup("Lottery report · end of day", EOD_LOTTO) + `<div id="rWarn">${reportsWarnHtml()}</div>` : ""}
 
   ${nav()}`;
 }
@@ -750,7 +750,23 @@ function stepReports() {
 function fieldGroup(h, fs) {
   return `<div class="group"><h3><span>${h}</span></h3>${fs.map(([k, l]) => `<div class="row two"><div class="lbl">${l}</div><input class="amt" id="r-${k}" inputmode="decimal" value="${esc(D.reports[k] ?? "")}" placeholder="0.00" aria-label="${l.replace(/<[^>]*>.*$/, "")}"></div>`).join("")}</div>`;
 }
-function bindReports() { $("#lastR").onchange = e => { D.last = e.target.checked; saveDraft(); render(); }; }
+// Draw total cashes is usually $0. The same number as draw sales means Total Sales was copied by mistake (Dec 3 and Dec 4).
+function cashesLooksCopied() {
+  if (!D || !D.last) return false;
+  const c = n(D.reports.cashes), t = n(D.reports.termDraw);
+  return c > 0 && Math.abs(c - t) < 0.005 && D.cashesOk !== c;
+}
+function reportsWarnHtml() {
+  if (!cashesLooksCopied()) return "";
+  return `<div style="padding:12px 14px;border:1px solid var(--bad);border-radius:10px;background:var(--bad-soft)"><p style="margin:0 0 8px"><b>Check draw total cashes.</b> It matches draw sales, which almost never happens. ${money(n(D.reports.cashes))} is the Total Sales number. Draw total cashes is the <b>Total Cashes</b> line on the lottery report, usually $0.00.</p>
+    <button class="link" type="button" id="cashesOk">The Total Cashes line really says ${money(n(D.reports.cashes))}</button></div>`;
+}
+function updateReportsWarn() {
+  const w = $("#rWarn"); if (w) w.innerHTML = reportsWarnHtml();
+  const nx = $("#next"); if (nx && S.screen === "close" && S.step === 1) nx.disabled = cashesLooksCopied();
+  const ok = $("#cashesOk"); if (ok) ok.onclick = () => { D.cashesOk = n(D.reports.cashes); saveDraft(); updateReportsWarn(); };
+}
+function bindReports() { $("#lastR").onchange = e => { D.last = e.target.checked; saveDraft(); render(); }; updateReportsWarn(); }
 
 // ---------- Close: step 4 photos ----------
 const PH = $("#photoIn"); let photoTarget = null;
