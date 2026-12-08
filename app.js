@@ -756,15 +756,34 @@ function cashesLooksCopied() {
   const c = n(D.reports.cashes), t = n(D.reports.termDraw);
   return c > 0 && Math.abs(c - t) < 0.005 && D.cashesOk !== c;
 }
+// Payouts check (last close): draw total cashes + validations from the lottery report should equal the day's POS payouts
+// (Lotto Payout + Online Payout on every shift's receipt). Catches Total Sales or Net Draw typed as cashes, and validations left at 0.
+const PAYOUT_TOL = 5;
+function payoutCheck() {
+  if (!D || !D.last) return null;
+  const others = S.date === B.today ? (B.todayShifts || []).filter(x => x.shift !== S.shift) : [];
+  const earlier = r2(others.reduce((a, x) => a + (Number(x.posPayout) || 0), 0));
+  const mine = n(D.reports.posPayout), lot = r2(n(D.reports.cashes) + n(D.reports.validations)), pos = r2(mine + earlier);
+  const diff = r2(lot - pos);
+  return { lot, pos, mine, earlier, diff, off: Math.abs(diff) > PAYOUT_TOL, key: lot + "|" + pos };
+}
+const payoutsBlocked = () => { const c = payoutCheck(); return !!c && c.off && D.payoutOk !== c.key; };
 function reportsWarnHtml() {
-  if (!cashesLooksCopied()) return "";
-  return `<div style="padding:12px 14px;border:1px solid var(--bad);border-radius:10px;background:var(--bad-soft)"><p style="margin:0 0 8px"><b>Check draw total cashes.</b> It matches draw sales, which almost never happens. ${money(n(D.reports.cashes))} is the Total Sales number. Draw total cashes is the <b>Total Cashes</b> line on the lottery report, usually $0.00.</p>
-    <button class="link" type="button" id="cashesOk">The Total Cashes line really says ${money(n(D.reports.cashes))}</button></div>`;
+  const box = inner => `<div style="padding:12px 14px;border:1px solid var(--bad);border-radius:10px;background:var(--bad-soft)">${inner}</div>`;
+  if (cashesLooksCopied()) return box(`<p style="margin:0 0 8px"><b>Check draw total cashes.</b> It matches draw sales, which almost never happens. ${money(n(D.reports.cashes))} is the Total Sales number. Draw total cashes is the <b>Total Cashes</b> line on the lottery report, usually $0.00.</p>
+    <button class="link" type="button" id="cashesOk">The Total Cashes line really says ${money(n(D.reports.cashes))}</button>`);
+  const c = payoutCheck();
+  if (!c || !c.off || D.payoutOk === c.key) return "";
+  return box(`<p style="margin:0 0 6px"><b>Payouts don't match the POS.</b> Lottery report: draw total cashes ${money(n(D.reports.cashes))} + scratcher validations ${money(n(D.reports.validations))} = <b>${money(c.lot)}</b>.
+    Today's POS payouts: <b>${money(c.pos)}</b>${c.earlier ? ` (your shift ${money(c.mine)} + earlier shifts ${money(c.earlier)})` : ""}.</p>
+    <p style="margin:0 0 8px">On the lottery report, use the <b>Total Cashes</b> line (gross, not Net Draw) and the <b>Validations</b> line under Instant.</p>
+    <button class="link" type="button" id="payoutOk">I checked: the lottery report really says this</button>`);
 }
 function updateReportsWarn() {
   const w = $("#rWarn"); if (w) w.innerHTML = reportsWarnHtml();
-  const nx = $("#next"); if (nx && S.screen === "close" && S.step === 1) nx.disabled = cashesLooksCopied();
+  const nx = $("#next"); if (nx && S.screen === "close" && S.step === 1) nx.disabled = cashesLooksCopied() || payoutsBlocked();
   const ok = $("#cashesOk"); if (ok) ok.onclick = () => { D.cashesOk = n(D.reports.cashes); saveDraft(); updateReportsWarn(); };
+  const po = $("#payoutOk"); if (po) po.onclick = () => { D.payoutOk = payoutCheck().key; saveDraft(); updateReportsWarn(); };
 }
 function bindReports() { $("#lastR").onchange = e => { D.last = e.target.checked; saveDraft(); render(); }; updateReportsWarn(); }
 
@@ -868,7 +887,8 @@ function stepReview() {
   <div class="verdict ${off ? "flag" : "ok"}"><b>${D.last ? "Day total" : "Day so far"} ${signed(c.day)}</b>
   <span>${off ? `That's more than ${money(limit)}. Recount the drawer and re-scan before sending. If it's still off, add a note.` : `Within ${money(limit)}.`}</span></div>
   <div class="field"><label for="note">Note for the owners (optional)</label><input type="text" id="note" value="${esc(D.note)}" placeholder="e.g. customer paid with a torn $20"></div>
-  <div class="btnrow"><button class="btn ghost" type="button" id="prev">Back</button><button class="btn" type="button" id="send">Send shift</button></div>`;
+  ${D.last && (payoutsBlocked() || cashesLooksCopied()) ? `<div class="verdict flag"><b>Check the end-of-day lottery numbers</b><span>Draw total cashes and validations don't match today's POS payouts. Go back to Reports to fix them.</span></div>` : ""}
+  <div class="btnrow"><button class="btn ghost" type="button" id="prev">Back</button><button class="btn" type="button" id="send" ${D.last && (payoutsBlocked() || cashesLooksCopied()) ? "disabled" : ""}>Send shift</button></div>`;
 }
 function bindReview() {
   $("#last").onchange = e => { D.last = e.target.checked; saveDraft(); render(); };
