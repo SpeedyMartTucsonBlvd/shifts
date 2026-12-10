@@ -742,7 +742,8 @@ function stepReports() {
   return `<h2>Numbers from the printouts</h2><p class="hint">Copy these from the POS shift report and the lottery machine's report. You'll take photos of both next.</p>
   ${[["POS shift report", POS_FIELDS], ["Lottery machine report", SHIFT_LOTTO]].map(([h, fs]) => fieldGroup(h, fs)).join("")}
   <label class="check"><input type="checkbox" id="lastR" ${D.last ? "checked" : ""}><span><b>Last shift of the day</b><br><span class="hint">Check this if you're closing out the day. You'll add the end-of-day lottery numbers.</span></span></label>
-  ${D.last ? fieldGroup("Lottery report · end of day", EOD_LOTTO) + `<div id="rWarn">${reportsWarnHtml()}</div>` : ""}
+  ${D.last ? fieldGroup("Lottery report · end of day", EOD_LOTTO) : ""}
+  <div id="rWarn">${reportsWarnHtml()}</div>
 
   ${nav()}`;
 }
@@ -767,9 +768,26 @@ function payoutCheck() {
   const diff = r2(lot - pos);
   return { lot, pos, mine, earlier, diff, off: Math.abs(diff) > PAYOUT_TOL, key: lot + "|" + pos };
 }
+// Scratcher sales (POS Online Lottery) are always whole dollars. Cents mean another line was copied,
+// like Cash Counted (Mike, Dec 9: $1,551.70 instead of $198).
+function scratchCents() {
+  if (!D) return false;
+  const v = n(D.reports.posScratch);
+  return v > 0 && Math.abs(v - Math.round(v)) > 0.004 && D.scrCentsOk !== v;
+}
+// Review: POS scratchers far from what was scanned usually means a wrong POS line or a mis-scanned slot.
+const SCRATCH_TOL = 50;
+function scratchGap() {
+  if (!D) return null;
+  const pos = n(D.reports.posScratch), lot = lotteryDollars(), diff = r2(pos - lot), key = pos + "|" + lot;
+  return { pos, lot, diff, off: Math.abs(diff) > SCRATCH_TOL && D.scrGapOk !== key, key };
+}
+const scratchBlocked = () => { const g = scratchGap(); return !!g && g.off; };
 const payoutsBlocked = () => { const c = payoutCheck(); return !!c && c.off && D.payoutOk !== c.key; };
 function reportsWarnHtml() {
   const box = inner => `<div style="padding:12px 14px;border:1px solid var(--bad);border-radius:10px;background:var(--bad-soft)">${inner}</div>`;
+  if (scratchCents()) return box(`<p style="margin:0 0 8px"><b>Check scratcher sales.</b> Scratcher sales are always whole dollars, so ${money(n(D.reports.posScratch))} is probably another line of the POS report (like Cash Counted or Expected Cash). Use the <b>Online Lottery</b> line.</p>
+    <button class="link" type="button" id="scrCentsOk">The Online Lottery line really says ${money(n(D.reports.posScratch))}</button>`);
   if (cashesLooksCopied()) return box(`<p style="margin:0 0 8px"><b>Check draw total cashes.</b> It matches draw sales, which almost never happens. ${money(n(D.reports.cashes))} is the Total Sales number. Draw total cashes is the <b>Total Cashes</b> line on the lottery report, usually $0.00.</p>
     <button class="link" type="button" id="cashesOk">The Total Cashes line really says ${money(n(D.reports.cashes))}</button>`);
   const c = payoutCheck();
@@ -781,8 +799,9 @@ function reportsWarnHtml() {
 }
 function updateReportsWarn() {
   const w = $("#rWarn"); if (w) w.innerHTML = reportsWarnHtml();
-  const nx = $("#next"); if (nx && S.screen === "close" && S.step === 1) nx.disabled = cashesLooksCopied() || payoutsBlocked();
+  const nx = $("#next"); if (nx && S.screen === "close" && S.step === 1) nx.disabled = scratchCents() || cashesLooksCopied() || payoutsBlocked();
   const ok = $("#cashesOk"); if (ok) ok.onclick = () => { D.cashesOk = n(D.reports.cashes); saveDraft(); updateReportsWarn(); };
+  const so = $("#scrCentsOk"); if (so) so.onclick = () => { D.scrCentsOk = n(D.reports.posScratch); saveDraft(); updateReportsWarn(); };
   const po = $("#payoutOk"); if (po) po.onclick = () => { D.payoutOk = payoutCheck().key; saveDraft(); updateReportsWarn(); };
 }
 function bindReports() { $("#lastR").onchange = e => { D.last = e.target.checked; saveDraft(); render(); }; updateReportsWarn(); }
@@ -887,13 +906,16 @@ function stepReview() {
   <div class="verdict ${off ? "flag" : "ok"}"><b>${D.last ? "Day total" : "Day so far"} ${signed(c.day)}</b>
   <span>${off ? `That's more than ${money(limit)}. Recount the drawer and re-scan before sending. If it's still off, add a note.` : `Within ${money(limit)}.`}</span></div>
   <div class="field"><label for="note">Note for the owners (optional)</label><input type="text" id="note" value="${esc(D.note)}" placeholder="e.g. customer paid with a torn $20"></div>
+  ${(() => { const g = scratchGap(); return g && g.off ? `<div class="verdict flag"><b>Scratchers are ${money(Math.abs(g.diff))} ${g.diff > 0 ? "over" : "short"}</b><span>The POS says ${money(g.pos)} in scratcher sales, but the slots you scanned add up to ${money(g.lot)}. Check that scratcher sales is the Online Lottery line, then re-scan any slot that looks wrong.<br><button class="link" type="button" id="scrGapOk">I checked both: they're right</button></span></div>` : ""; })()}
+  ${scratchCents() ? `<div class="verdict flag"><b>Check scratcher sales</b><span>It has cents, so it's probably the wrong POS line. Go back to Reports to fix it.</span></div>` : ""}
   ${D.last && (payoutsBlocked() || cashesLooksCopied()) ? `<div class="verdict flag"><b>Check the end-of-day lottery numbers</b><span>Draw total cashes and validations don't match today's POS payouts. Go back to Reports to fix them.</span></div>` : ""}
-  <div class="btnrow"><button class="btn ghost" type="button" id="prev">Back</button><button class="btn" type="button" id="send" ${D.last && (payoutsBlocked() || cashesLooksCopied()) ? "disabled" : ""}>Send shift</button></div>`;
+  <div class="btnrow"><button class="btn ghost" type="button" id="prev">Back</button><button class="btn" type="button" id="send" ${scratchBlocked() || scratchCents() || (D.last && (payoutsBlocked() || cashesLooksCopied())) ? "disabled" : ""}>Send shift</button></div>`;
 }
 function bindReview() {
   $("#last").onchange = e => { D.last = e.target.checked; saveDraft(); render(); };
   $("#note").oninput = e => { D.note = e.target.value; saveDraft(); };
   $("#send").onclick = () => sendClose(false);
+  const sg = $("#scrGapOk"); if (sg) sg.onclick = () => { D.scrGapOk = scratchGap().key; saveDraft(); render(); };
 }
 async function sendClose(correction) {
   const btn = $("#send"); if (btn) { btn.disabled = true; btn.textContent = "Sending…"; }
