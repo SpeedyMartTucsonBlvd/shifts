@@ -783,15 +783,37 @@ function scratchGap() {
   return { pos, lot, diff, off: Math.abs(diff) > SCRATCH_TOL && D.scrGapOk !== key, key };
 }
 const scratchBlocked = () => { const g = scratchGap(); return !!g && g.off; };
+// Expected cash should be close to what was counted. A big gap (or $0 / negative) almost always means the POS shift
+// wasn't started with Last shift's close, or was started with something added (Victor Dec 10: +$150; Jojo Dec 14: no start, -$125.50).
+const EXPECT_TOL = 100;
+function expectedCheck() {
+  if (!D || D.reports.expected === undefined || D.reports.expected === "") return null;
+  const exp = n(D.reports.expected), counted = r2(regTotal(D.counts) + safeTotal(D.counts));
+  if (!counted) return null;
+  const diff = r2(counted - exp), key = exp + "|" + counted;
+  return { exp, counted, diff, off: (exp <= 0 || Math.abs(diff) > EXPECT_TOL) && D.expOk !== key, key };
+}
+const expectedBlocked = () => { const c = expectedCheck(); return !!c && c.off; };
 const payoutsBlocked = () => { const c = payoutCheck(); return !!c && c.off && D.payoutOk !== c.key; };
 function reportsWarnHtml() {
   const box = inner => `<div style="padding:12px 14px;border:1px solid var(--bad);border-radius:10px;background:var(--bad-soft)">${inner}</div>`;
   if (scratchCents()) return box(`<p style="margin:0 0 8px"><b>Check scratcher sales.</b> Scratcher sales are always whole dollars, so ${money(n(D.reports.posScratch))} is probably another line of the POS report (like Cash Counted or Expected Cash). Use the <b>Online Lottery</b> line.</p>
     <button class="link" type="button" id="scrCentsOk">The Online Lottery line really says ${money(n(D.reports.posScratch))}</button>`);
+  const ec = expectedCheck();
+  if (ec && ec.off) {
+    const lc = U && U.lastClose && (U.lastClose.register + U.lastClose.safe) > 0 ? r2(U.lastClose.register + U.lastClose.safe) : null;
+    return box(`<p style="margin:0 0 6px"><b>Check expected cash.</b> The POS expects <b>${money(ec.exp)}</b>, but you counted <b>${money(ec.counted)}</b> (${money(Math.abs(ec.diff))} apart).</p>
+    <p style="margin:0 0 8px">${ec.exp <= 0 ? "A $0 or negative Expected Cash means the POS shift was started without a starting amount. " : ""}The POS shift should start with exactly <b>Last shift's close</b>${lc !== null ? ` (${money(lc)})` : ""}, with nothing added for drops. Fix the starting amount in the POS, print the report again and enter the new Expected Cash.</p>
+    <button class="link" type="button" id="expOk">I checked: the POS really says ${money(ec.exp)}</button>`);
+  }
   if (cashesLooksCopied()) return box(`<p style="margin:0 0 8px"><b>Check draw total cashes.</b> It matches draw sales, which almost never happens. ${money(n(D.reports.cashes))} is the Total Sales number. Draw total cashes is the <b>Total Cashes</b> line on the lottery report, usually $0.00.</p>
     <button class="link" type="button" id="cashesOk">The Total Cashes line really says ${money(n(D.reports.cashes))}</button>`);
   const c = payoutCheck();
   if (!c || !c.off || D.payoutOk === c.key) return "";
+  const trueCashes = r2(c.pos - n(D.reports.validations));
+  const netDraw = trueCashes >= 0 && n(D.reports.cashes) > 0 && Math.abs(n(D.reports.cashes) - r2(n(D.reports.termDraw) - trueCashes)) < 0.01;
+  if (netDraw) return box(`<p style="margin:0 0 6px"><b>This looks like Net Draw.</b> ${money(n(D.reports.cashes))} is the <b>Net Draw</b> line (draw sales minus cashes). Draw total cashes is the <b>GROSS</b> line under <b>Total Cashes</b>, a few lines above it. It should be about <b>${money(trueCashes)}</b>.</p>
+    <button class="link" type="button" id="payoutOk">I checked: the Total Cashes GROSS line really says ${money(n(D.reports.cashes))}</button>`);
   return box(`<p style="margin:0 0 6px"><b>Payouts don't match the POS.</b> Lottery report: draw total cashes ${money(n(D.reports.cashes))} + scratcher validations ${money(n(D.reports.validations))} = <b>${money(c.lot)}</b>.
     Today's POS payouts: <b>${money(c.pos)}</b>${c.earlier ? ` (your shift ${money(c.mine)} + earlier shifts ${money(c.earlier)})` : ""}.</p>
     <p style="margin:0 0 8px">On the lottery report, use the <b>Total Cashes</b> line (gross, not Net Draw) and the <b>Validations</b> line under Instant.</p>
@@ -799,9 +821,10 @@ function reportsWarnHtml() {
 }
 function updateReportsWarn() {
   const w = $("#rWarn"); if (w) w.innerHTML = reportsWarnHtml();
-  const nx = $("#next"); if (nx && S.screen === "close" && S.step === 1) nx.disabled = scratchCents() || cashesLooksCopied() || payoutsBlocked();
+  const nx = $("#next"); if (nx && S.screen === "close" && S.step === 1) nx.disabled = scratchCents() || expectedBlocked() || cashesLooksCopied() || payoutsBlocked();
   const ok = $("#cashesOk"); if (ok) ok.onclick = () => { D.cashesOk = n(D.reports.cashes); saveDraft(); updateReportsWarn(); };
   const so = $("#scrCentsOk"); if (so) so.onclick = () => { D.scrCentsOk = n(D.reports.posScratch); saveDraft(); updateReportsWarn(); };
+  const eo = $("#expOk"); if (eo) eo.onclick = () => { D.expOk = expectedCheck().key; saveDraft(); updateReportsWarn(); };
   const po = $("#payoutOk"); if (po) po.onclick = () => { D.payoutOk = payoutCheck().key; saveDraft(); updateReportsWarn(); };
 }
 function bindReports() { $("#lastR").onchange = e => { D.last = e.target.checked; saveDraft(); render(); }; updateReportsWarn(); }
@@ -907,9 +930,10 @@ function stepReview() {
   <span>${off ? `That's more than ${money(limit)}. Recount the drawer and re-scan before sending. If it's still off, add a note.` : `Within ${money(limit)}.`}</span></div>
   <div class="field"><label for="note">Note for the owners (optional)</label><input type="text" id="note" value="${esc(D.note)}" placeholder="e.g. customer paid with a torn $20"></div>
   ${(() => { const g = scratchGap(); return g && g.off ? `<div class="verdict flag"><b>Scratchers are ${money(Math.abs(g.diff))} ${g.diff > 0 ? "over" : "short"}</b><span>The POS says ${money(g.pos)} in scratcher sales, but the slots you scanned add up to ${money(g.lot)}. Check that scratcher sales is the Online Lottery line, then re-scan any slot that looks wrong.<br><button class="link" type="button" id="scrGapOk">I checked both: they're right</button></span></div>` : ""; })()}
+  ${expectedBlocked() ? `<div class="verdict flag"><b>Check expected cash</b><span>It's far from what you counted. Go back to Reports to check the POS starting amount.</span></div>` : ""}
   ${scratchCents() ? `<div class="verdict flag"><b>Check scratcher sales</b><span>It has cents, so it's probably the wrong POS line. Go back to Reports to fix it.</span></div>` : ""}
   ${D.last && (payoutsBlocked() || cashesLooksCopied()) ? `<div class="verdict flag"><b>Check the end-of-day lottery numbers</b><span>Draw total cashes and validations don't match today's POS payouts. Go back to Reports to fix them.</span></div>` : ""}
-  <div class="btnrow"><button class="btn ghost" type="button" id="prev">Back</button><button class="btn" type="button" id="send" ${scratchBlocked() || scratchCents() || (D.last && (payoutsBlocked() || cashesLooksCopied())) ? "disabled" : ""}>Send shift</button></div>`;
+  <div class="btnrow"><button class="btn ghost" type="button" id="prev">Back</button><button class="btn" type="button" id="send" ${scratchBlocked() || scratchCents() || expectedBlocked() || (D.last && (payoutsBlocked() || cashesLooksCopied())) ? "disabled" : ""}>Send shift</button></div>`;
 }
 function bindReview() {
   $("#last").onchange = e => { D.last = e.target.checked; saveDraft(); render(); };
