@@ -502,10 +502,11 @@ function slotCalc(st) {
   const gEnd = gameInfo(d.game || st.game);
   if (!gEnd) return { state: "price" };
   const pk = d.pack || st.pack;
-  if (gEnd.per && d.end >= gEnd.per) return { state: "toobig", d, per: gEnd.per };
+  // d.force = the cashier confirmed the number really is right (a wrong earlier count, a pack size off). Nothing ever stops them for good.
+  if (gEnd.per && d.end >= gEnd.per && !d.force) return { state: "toobig", d, per: gEnd.per };
   // The same pack entered in two slots right now: one of them is wrong.
   const other = (B.slots || []).find(o => o.slot !== st.slot && packNow(o) === pk);
-  if (other) return { state: "dupe", d, other: other.slot };
+  if (other && !d.force) return { state: "dupe", d, other: other.slot };
   const from = prevPacks()[pk];
   let sold, dollars, start, isNew = false, moved = null, left = 0, pulled = false;
   if (from) {
@@ -525,12 +526,12 @@ function slotCalc(st) {
       sold += left; dollars += left * gOld.price;
     }
   }
-  if (sold < 0) return { state: "backwards", sold, d, start };
+  if (sold < 0 && !d.force) return { state: "backwards", sold, d, start };
   const big = sold > BIG_TICKETS || dollars > BIG_DOLLARS;
   // Moved here from a slot that hasn't been scanned yet: ask, in case it's really that slot's ticket.
   const movedAsk = moved !== null && !hasEnd(D.slots[moved]);
-  return { state: (big || movedAsk) && !d.ok ? "check" : "ok", sold, dollars: r2(dollars), isNew, moved, movedAsk, d, price: gEnd.price, big,
-    left, pulled, start };
+  return { state: (big || movedAsk) && !d.ok && !d.force ? "check" : "ok", sold, dollars: r2(dollars), isNew, moved, movedAsk, d, price: gEnd.price, big,
+    left, pulled, start, forced: !!d.force };
 }
 // One slot selling more than this in one shift gets a "double-check" before it counts.
 const BIG_TICKETS = 30, BIG_DOLLARS = 150;
@@ -568,12 +569,13 @@ function lotteryList(opening) {
     else if (c.state === "check") main = c.isNew && c.left > 0
       ? `New pack. Last count said the old pack still had ${c.left} tickets (${money(c.left * ((gameInfo(st.game) || {}).price || 0))}). Were they all sold?`
       : `${pad3(c.start)} → ${pad3(d.end)} · ${c.sold} tickets (${money(c.dollars)}) in one shift. Is that right?`;
+    else if (c.forced && c.sold < 0) main = `${pad3(c.start)} → ${pad3(d.end)} · number went down ${-c.sold}. You confirmed ${pad3(d.end)} is right, so the last count was off.`;
     else if (opening && c.sold === 0) main = `${pad3(d.end)} · matches last close`;
     else if (opening) main = `${pad3(c.start)} → ${pad3(d.end)} · ${c.sold} gone since last close · ${money(c.dollars)}`;
     else main = `${pad3(c.start)} → ${pad3(d.end)} · ${c.sold} sold · ${money(c.dollars)}`;
     const pills = (c.isNew ? `<span class="pill info">New pack</span>` : "") + (c.moved ? `<span class="pill info">Moved from slot ${c.moved}</span>` : "")
       + (c.pulled ? `<span class="pill info">Old pack pulled</span>` : "")
-      + (["backwards", "toobig", "dupe"].includes(c.state) ? `<span class="pill bad">Fix</span>` : "") + (c.state === "check" ? `<span class="pill warn">Double-check</span>` : "") + (c.state === "first" ? `<span class="pill info">First count</span>` : "");
+      + (["backwards", "toobig", "dupe"].includes(c.state) ? `<span class="pill bad">Fix</span>` : "") + (c.state === "check" ? `<span class="pill warn">Double-check</span>` : "") + (c.state === "first" ? `<span class="pill info">First count</span>` : "") + (c.forced ? `<span class="pill info">Confirmed</span>` : "");
     let checkBtns = "";
     if (c.state === "check") {
       const yes = c.movedAsk ? "Yes, I moved it" : c.left > 0 ? "Yes, all sold" : "Yes, that's right";
@@ -581,6 +583,8 @@ function lotteryList(opening) {
         + (c.left > 0 && !c.movedAsk ? `<button type="button" class="chip pull" data-n="${st.slot}">No, it was pulled out</button>` : "")
         + (typing ? "" : `<button type="button" class="chip retry" data-n="${st.slot}">Rescan</button>`) + `</div>`;
     }
+    if (["backwards", "toobig", "dupe"].includes(c.state)) checkBtns = `<div class="extra">${typing ? "" : `<button type="button" class="chip retry" data-n="${st.slot}">Rescan</button>`}<button type="button" class="chip forceok" data-n="${st.slot}">It's right, keep going</button></div>`;
+    if (c.state === "ok" && c.forced) checkBtns = `<div class="extra"><button type="button" class="link unforce" data-n="${st.slot}">Undo "it's right"</button></div>`;
     if (c.state === "ok" && c.pulled) checkBtns = `<div class="extra"><button type="button" class="link unpull" data-n="${st.slot}">Undo "pulled out"</button></div>`;
     const showPackBoxes = typing ? (!!d.newPack || !st.pack) : !!d.manual;
     const packBoxes = showPackBoxes ? `<div class="extra">
@@ -600,13 +604,13 @@ function lotteryList(opening) {
       <div class="stack" style="gap:6px;align-items:center">${right}</div>${extra}</div>`;
   }).join("")}</div>
   <div class="total"><span>${opening ? "Difference from last close" : "Scratcher sales scanned"}</span><span class="num">${money(lotteryDollars())}</span></div></div>
-  ${lottoProblems() ? `<p class="hint bad">Fix the slot${lottoProblems() > 1 ? "s" : ""} marked Fix or Double-check before you go on.</p>` : ""}
+  ${lottoProblems() ? `<p class="hint bad">Check the slot${lottoProblems() > 1 ? "s" : ""} marked Fix or Double-check. Rescan or retype, or tap the button under it if the number is right.</p>` : ""}
   ${done < slots.length ? `<p class="hint warn">${slots.length - done} slot${slots.length - done > 1 ? "s" : ""} not done.${opening ? "" : " Slots left blank count toward the next shift instead."}</p>` : ""}`;
 }
 function setTicket(k, raw) {
   const st = B.slots.find(s => s.slot === k), d = D.slots[k] || {};
   const v = String(raw).replace(/\D/g, "");
-  d.end = v === "" ? null : parseInt(v, 10); d.ok = false; d.game = d.game || st.game; d.pack = d.pack || st.pack; D.slots[k] = d; saveDraft();
+  d.end = v === "" ? null : parseInt(v, 10); d.ok = false; d.force = false; d.game = d.game || st.game; d.pack = d.pack || st.pack; D.slots[k] = d; saveDraft();
 }
 function focusTix(k) { const i = $(`.tix[data-n="${k}"]`); if (i) { i.focus(); try { i.select(); } catch (e) {} } }
 function bindLottery() {
@@ -632,10 +636,12 @@ function bindLottery() {
   });
   $$(".tpk").forEach(i => i.onchange = () => {
     const k = +i.dataset.n, st = B.slots.find(s => s.slot === k), d = D.slots[k] || {};
-    d.pack = i.value.replace(/\D/g, "") ? i.value.replace(/\D/g, "").padStart(6, "0") : st.pack; d.game = d.game || st.game; d.ok = false; D.slots[k] = d; saveDraft(); render();
+    d.pack = i.value.replace(/\D/g, "") ? i.value.replace(/\D/g, "").padStart(6, "0") : st.pack; d.game = d.game || st.game; d.ok = false; d.force = false; D.slots[k] = d; saveDraft(); render();
     if (typing && !hasEnd(d)) focusTix(k);
   });
   $$(".pr").forEach(b => b.onclick = () => { const k = +b.dataset.n, d = D.slots[k]; D.newGames[d.game] = +b.dataset.p; saveDraft(); render(); });
+  $$(".forceok").forEach(b => b.onclick = () => { const k = +b.dataset.n; D.slots[k].force = true; saveDraft(); render(); });
+  $$(".unforce").forEach(b => b.onclick = () => { const k = +b.dataset.n; D.slots[k].force = false; saveDraft(); render(); });
   $$(".okbig").forEach(b => b.onclick = () => { const k = +b.dataset.n; D.slots[k].ok = true; saveDraft(); render(); });
   $$(".pull").forEach(b => b.onclick = () => { const k = +b.dataset.n; D.slots[k].pulled = true; D.slots[k].ok = false; saveDraft(); render(); });
   $$(".unpull").forEach(b => b.onclick = () => { const k = +b.dataset.n; D.slots[k].pulled = false; D.slots[k].ok = false; saveDraft(); render(); });
@@ -795,9 +801,9 @@ function expectedCheck() {
 }
 const expectedBlocked = () => { const c = expectedCheck(); return !!c && c.off; };
 // Net Draw typed as draw cashes (Dec 11, 12, 14, 15): when payouts are off and cashes equals draw sales minus the cashes
-// the POS implies, it is Net Draw for certain. No override: it can't be right, so the close waits until it's fixed.
+// the POS implies, it is Net Draw for certain. Says so plainly; "I checked" still lets them go on (Emily: every check needs a way through).
 function netDrawEntered() {
-  const c = payoutCheck(); if (!c || !c.off) return null;
+  const c = payoutCheck(); if (!c || !c.off || D.payoutOk === c.key) return null;
   const trueCashes = r2(c.pos - n(D.reports.validations)), e = n(D.reports.cashes);
   return trueCashes >= 0 && e > 0 && Math.abs(e - r2(n(D.reports.termDraw) - trueCashes)) < 0.01 ? { e, trueCashes } : null;
 }
@@ -815,7 +821,8 @@ function reportsWarnHtml() {
   }
   const nd = netDrawEntered();
   if (nd) return box(`<p style="margin:0 0 6px"><b>That's Net Draw, not draw total cashes.</b> ${money(nd.e)} is the <b>Net Draw</b> line (draw sales minus cashes). Draw total cashes is the <b>GROSS</b> line under <b>TOTAL CASHES</b>, a few lines above it on the lottery report.</p>
-    <p style="margin:0">It should be <b>${money(nd.trueCashes)}</b>${nd.trueCashes === 0 ? " (no draw winners paid today)" : ""}. Fix it to continue.</p>`);
+    <p style="margin:0 0 8px">It should be <b>${money(nd.trueCashes)}</b>${nd.trueCashes === 0 ? " (no draw winners paid today)" : ""}.</p>
+    <button class="link" type="button" id="payoutOk">I checked: the Total Cashes GROSS line really says ${money(nd.e)}</button>`);
   if (cashesLooksCopied()) return box(`<p style="margin:0 0 8px"><b>Check draw total cashes.</b> It matches draw sales, which almost never happens. ${money(n(D.reports.cashes))} is the Total Sales number. Draw total cashes is the <b>Total Cashes</b> line on the lottery report, usually $0.00.</p>
     <button class="link" type="button" id="cashesOk">The Total Cashes line really says ${money(n(D.reports.cashes))}</button>`);
   const c = payoutCheck();
